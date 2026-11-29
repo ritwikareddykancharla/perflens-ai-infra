@@ -1,5 +1,7 @@
 # PerfLens — Multi-Turn LLM KV-Cache Prefix Scheduler & Hardware Roofline Profiler
 
+**Live Interactive Workbench:** https://d1n2p9tgjdjwqo.cloudfront.net
+
 PerfLens is an AI serving infrastructure simulator and hardware roofline profiler designed to evaluate multi-turn KV-cache prefix locality, HBM LRU eviction churn, and prefill/decode kernel bottlenecks on real multi-turn agentic traces.
 
 Built directly over **`sammshen/lmcache-agentic-traces`** (`24,880` multi-turn agentic turns; full Shard 0 verified via DuckDB & PyArrow: **`4,976` turns**, **`118` SWE-bench sessions**, **`125.3M` prompt tokens**, **`96.51%` byte-level shareable prefix overlap**, and real inter-turn tool `pre_gap` timings).
