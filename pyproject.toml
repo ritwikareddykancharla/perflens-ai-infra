@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "perflens"
+version = "0.1.0"
+description = "Multi-Turn LLM KV-Cache Prefix Scheduler & Hardware Roofline Performance Profiler"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+bench = ["duckdb>=1.1.0", "pyarrow>=18.0.0"]
+aws = ["boto3>=1.35.0"]
+
+[tool.setuptools.packages.find]
+include = ["perflens*"]
+
+[tool.setuptools.package-data]
+perflens = ["data/*.json.gz", "data/*.json"]

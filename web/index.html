@@ -1,0 +1,1770 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PerfLens — Multi-Turn LLM KV-Cache Prefix Scheduler &amp; Hardware Roofline Profiler</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500;600&family=Geist:wght@400;500;600;700&family=Instrument+Serif:ital@0;1&family=Schibsted+Grotesk:wght@500;600;700;800&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --mist: #f5f6f8;
+      --mist-deep: #eceef3;
+      --surface: #ffffff;
+      --surface-soft: #fafbfd;
+      --ink: #0f1424;
+      --ink-2: #4b5568;
+      --ink-3: #7c8598;
+      --border: rgba(15, 20, 36, 0.06);
+      --border-med: rgba(15, 20, 36, 0.11);
+      --cobalt: #1d2ff5;
+      --cobalt-soft: rgba(29, 47, 245, 0.08);
+      --cobalt-mid: rgba(29, 47, 245, 0.16);
+      --teal: #0d9488;
+      --teal-soft: rgba(13, 148, 136, 0.09);
+      --amber: #d97706;
+      --amber-soft: rgba(217, 119, 6, 0.1);
+      --rose: #dc2626;
+      --rose-soft: rgba(220, 38, 38, 0.09);
+      --violet: #6d28d9;
+      --violet-soft: rgba(109, 40, 217, 0.09);
+      --radius-lg: 28px;
+      --radius-md: 20px;
+      --radius-sm: 12px;
+      --shadow-card: 0 1px 2px rgba(15, 20, 36, 0.03), 0 12px 32px -16px rgba(15, 20, 36, 0.08);
+      --shadow-nav: 0 10px 30px -12px rgba(15, 20, 36, 0.14);
+      --ease: cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html {
+      scroll-behavior: smooth;
+      background: var(--mist);
+      color: var(--ink);
+      font-family: 'Geist', -apple-system, BlinkMacSystemFont, sans-serif;
+      font-size: 15px;
+      line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
+    }
+    body {
+      background: var(--mist);
+      min-height: 100vh;
+      overflow-x: hidden;
+    }
+
+    .font-display { font-family: 'Schibsted Grotesk', -apple-system, sans-serif; letter-spacing: -0.03em; }
+    .font-serif-accent { font-family: 'Instrument Serif', Georgia, serif; font-style: italic; font-weight: 400; color: var(--cobalt); }
+    .mono { font-family: 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; }
+
+    /* Morphing Frosted Navbar */
+    .nav-wrap {
+      position: sticky;
+      top: 0;
+      z-index: 60;
+      padding: 14px 24px 0;
+      transition: padding 0.45s var(--ease);
+    }
+    .nav-bar {
+      max-width: 1260px;
+      margin: 0 auto;
+      height: 60px;
+      padding: 0 22px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 18px;
+      border-radius: 22px;
+      background: rgba(255, 255, 255, 0.78);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border: 1px solid var(--border);
+      transition: max-width 0.45s var(--ease), border-radius 0.45s var(--ease), box-shadow 0.45s var(--ease), background 0.3s ease;
+    }
+    .nav-wrap.scrolled { padding-top: 10px; }
+    .nav-wrap.scrolled .nav-bar {
+      max-width: 1020px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.9);
+      box-shadow: var(--shadow-nav);
+      border-color: var(--border-med);
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      text-decoration: none;
+      color: var(--ink);
+      font-weight: 700;
+      font-size: 16px;
+    }
+    .brand-mark {
+      width: 30px;
+      height: 30px;
+      border-radius: 9px;
+      background: var(--ink);
+      color: #fff;
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+    }
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .nav-links a {
+      text-decoration: none;
+      color: var(--ink-2);
+      font-size: 13.5px;
+      font-weight: 500;
+      padding: 7px 12px;
+      border-radius: 999px;
+      transition: color 0.2s, background 0.2s;
+    }
+    .nav-links a:hover { color: var(--ink); background: rgba(15, 20, 36, 0.045); }
+    .nav-right { display: flex; align-items: center; gap: 10px; }
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      font-size: 12px;
+      color: var(--ink-2);
+    }
+    .status-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--teal);
+      box-shadow: 0 0 0 0 rgba(13, 148, 136, 0.5);
+      animation: pulseLive 2.3s infinite;
+    }
+    @keyframes pulseLive {
+      0% { box-shadow: 0 0 0 0 rgba(13, 148, 136, 0.5); }
+      70% { box-shadow: 0 0 0 7px rgba(13, 148, 136, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(13, 148, 136, 0); }
+    }
+    .btn-primary {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      border: none;
+      background: var(--ink);
+      color: #fff;
+      font-family: 'Geist', sans-serif;
+      font-size: 13px;
+      font-weight: 600;
+      padding: 9px 16px;
+      border-radius: 999px;
+      cursor: pointer;
+      text-decoration: none;
+      transition: transform 0.2s var(--ease), background 0.2s;
+    }
+    .btn-primary:hover { background: var(--cobalt); transform: translateY(-1px); }
+    .btn-secondary {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      border: 1px solid var(--border-med);
+      background: var(--surface);
+      color: var(--ink);
+      font-family: 'Geist', sans-serif;
+      font-size: 13px;
+      font-weight: 500;
+      padding: 8px 14px;
+      border-radius: 999px;
+      cursor: pointer;
+      text-decoration: none;
+      transition: border-color 0.2s, background 0.2s, color 0.2s;
+    }
+    .btn-secondary:hover { border-color: var(--cobalt); color: var(--cobalt); background: var(--cobalt-soft); }
+
+    /* Main Container */
+    .container {
+      max-width: 1260px;
+      margin: 0 auto;
+      padding: 28px 24px 80px;
+      display: flex;
+      flex-direction: column;
+      gap: 28px;
+    }
+
+    /* Editorial Cards */
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow-card);
+      padding: 32px;
+    }
+    .card-tight { padding: 24px; border-radius: var(--radius-md); }
+
+    /* Hero Masked Line-by-Line Reveal */
+    .hero-card {
+      padding: 46px 46px 38px;
+      position: relative;
+      overflow: hidden;
+      background:
+        radial-gradient(680px 320px at 92% 4%, rgba(29, 47, 245, 0.06), transparent 70%),
+        radial-gradient(520px 260px at 6% 96%, rgba(13, 148, 136, 0.05), transparent 70%),
+        var(--surface);
+    }
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 13px;
+      border-radius: 999px;
+      background: var(--cobalt-soft);
+      color: var(--cobalt);
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.01em;
+      margin-bottom: 20px;
+    }
+    .hero-title {
+      font-size: clamp(36px, 5vw, 62px);
+      line-height: 1.04;
+      font-weight: 700;
+      color: var(--ink);
+      max-width: 960px;
+    }
+    .hero-title .font-serif-accent {
+      font-size: 1.12em;
+      letter-spacing: -0.01em;
+      font-weight: 400;
+    }
+    .reveal-mask {
+      display: block;
+      overflow: hidden;
+      padding-bottom: 4px;
+    }
+    .reveal-line {
+      display: block;
+      transform: translateY(108%);
+      opacity: 0;
+      animation: lineRise 0.85s var(--ease) forwards;
+    }
+    .reveal-line.d2 { animation-delay: 0.12s; }
+    .reveal-line.d3 { animation-delay: 0.24s; }
+    @keyframes lineRise {
+      to { transform: translateY(0); opacity: 1; }
+    }
+    .hero-sub {
+      margin-top: 20px;
+      max-width: 760px;
+      font-size: 16.5px;
+      color: var(--ink-2);
+      line-height: 1.6;
+    }
+    .preset-row {
+      margin-top: 26px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    .preset-label {
+      font-size: 12px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--ink-3);
+      margin-right: 4px;
+    }
+    .chip {
+      border: 1px solid var(--border-med);
+      background: var(--surface-soft);
+      color: var(--ink-2);
+      font-size: 12.5px;
+      font-weight: 500;
+      padding: 7px 13px;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: all 0.2s var(--ease);
+    }
+    .chip:hover { border-color: var(--cobalt); color: var(--cobalt); background: var(--cobalt-soft); }
+    .chip.active {
+      background: var(--cobalt);
+      border-color: var(--cobalt);
+      color: #fff;
+      box-shadow: 0 6px 16px -6px rgba(29, 47, 245, 0.55);
+    }
+
+    /* KPI Strip */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 16px;
+      margin-top: 30px;
+    }
+    .kpi-tile {
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 20px 22px;
+      transition: transform 0.25s var(--ease), border-color 0.25s;
+    }
+    .kpi-tile:hover { transform: translateY(-2px); border-color: var(--border-med); }
+    .kpi-label {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--ink-3);
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .kpi-val {
+      margin-top: 8px;
+      font-size: 30px;
+      font-weight: 700;
+      color: var(--ink);
+      letter-spacing: -0.03em;
+    }
+    .kpi-delta {
+      margin-top: 6px;
+      font-size: 12.5px;
+      color: var(--ink-2);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .badge-good { color: var(--teal); background: var(--teal-soft); padding: 2px 8px; border-radius: 999px; font-weight: 600; font-size: 11.5px; }
+    .badge-cobalt { color: var(--cobalt); background: var(--cobalt-soft); padding: 2px 8px; border-radius: 999px; font-weight: 600; font-size: 11.5px; }
+    .badge-amber { color: var(--amber); background: var(--amber-soft); padding: 2px 8px; border-radius: 999px; font-weight: 600; font-size: 11.5px; }
+    .badge-rose { color: var(--rose); background: var(--rose-soft); padding: 2px 8px; border-radius: 999px; font-weight: 600; font-size: 11.5px; }
+
+    /* Section Header */
+    .sec-head {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 18px;
+      margin-bottom: 24px;
+      flex-wrap: wrap;
+    }
+    .sec-kicker {
+      font-size: 11.5px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--cobalt);
+      margin-bottom: 6px;
+    }
+    .sec-title {
+      font-size: clamp(24px, 2.8vw, 32px);
+      font-weight: 700;
+      color: var(--ink);
+      line-height: 1.15;
+    }
+    .sec-desc {
+      margin-top: 6px;
+      color: var(--ink-2);
+      max-width: 660px;
+      font-size: 14.5px;
+    }
+
+    /* Scroll Reveal */
+    .reveal {
+      opacity: 0;
+      transform: translateY(22px);
+      transition: opacity 0.7s var(--ease), transform 0.7s var(--ease);
+    }
+    .reveal.visible { opacity: 1; transform: translateY(0); }
+
+    /* Controls Bar */
+    .controls-panel {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 14px;
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 18px 20px;
+      margin-bottom: 22px;
+    }
+    .ctrl-group { display: flex; flex-direction: column; gap: 8px; }
+    .ctrl-label {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--ink-2);
+    }
+    .ctrl-val { color: var(--cobalt); font-weight: 600; }
+    input[type="range"] {
+      -webkit-appearance: none;
+      width: 100%;
+      height: 6px;
+      border-radius: 99px;
+      background: var(--mist-deep);
+      outline: none;
+    }
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      width: 17px;
+      height: 17px;
+      border-radius: 50%;
+      background: var(--cobalt);
+      border: 2.5px solid #fff;
+      box-shadow: 0 2px 8px rgba(29, 47, 245, 0.35);
+      cursor: pointer;
+    }
+    .seg-control {
+      display: inline-flex;
+      background: var(--mist);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 3px;
+      gap: 2px;
+    }
+    .seg-control button {
+      border: none;
+      background: transparent;
+      color: var(--ink-2);
+      font-family: 'Geist', sans-serif;
+      font-size: 12.5px;
+      font-weight: 600;
+      padding: 7px 14px;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: all 0.2s var(--ease);
+    }
+    .seg-control button.active {
+      background: var(--surface);
+      color: var(--ink);
+      box-shadow: 0 2px 8px rgba(15, 20, 36, 0.08);
+    }
+
+    /* Two-column layouts */
+    .split-2 {
+      display: grid;
+      grid-template-columns: 1.15fr 0.85fr;
+      gap: 22px;
+      align-items: start;
+    }
+    .split-eq {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 22px;
+      align-items: start;
+    }
+
+    /* Replica Heat Grid */
+    .replica-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+      gap: 12px;
+    }
+    .replica-card {
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 15px 16px;
+      background: var(--surface-soft);
+      position: relative;
+      overflow: hidden;
+      transition: transform 0.25s var(--ease), border-color 0.25s;
+    }
+    .replica-card:hover { transform: translateY(-2px); border-color: var(--cobalt-mid); }
+    .replica-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 10px;
+    }
+    .replica-name { font-weight: 700; font-size: 14px; color: var(--ink); }
+    .replica-hit { font-weight: 700; font-size: 13px; padding: 2px 8px; border-radius: 999px; }
+    .bar-track {
+      height: 7px;
+      border-radius: 99px;
+      background: var(--mist-deep);
+      overflow: hidden;
+      margin: 6px 0 10px;
+    }
+    .bar-fill {
+      height: 100%;
+      border-radius: 99px;
+      transition: width 0.55s var(--ease), background 0.35s ease;
+    }
+    .replica-meta {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 4px 8px;
+      font-size: 11.5px;
+      color: var(--ink-2);
+    }
+
+    /* Policy Comparison Bars */
+    .policy-list { display: flex; flex-direction: column; gap: 14px; }
+    .policy-row {
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 14px 16px;
+      background: var(--surface-soft);
+      transition: border-color 0.2s, background 0.2s;
+    }
+    .policy-row.selected {
+      border-color: var(--cobalt);
+      background: linear-gradient(135deg, rgba(29, 47, 245, 0.04), #ffffff);
+    }
+    .policy-row-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 8px;
+    }
+    .policy-row-title { font-weight: 700; font-size: 14px; display: flex; align-items: center; gap: 8px; }
+    .policy-metrics {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 8px;
+      margin-top: 8px;
+      font-size: 12px;
+    }
+    .pm-box { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 7px 9px; }
+    .pm-lbl { font-size: 10.5px; color: var(--ink-3); display: block; }
+    .pm-v { font-weight: 700; color: var(--ink); font-size: 13px; }
+
+    /* SVG Plot Container */
+    .plot-shell {
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 16px;
+    }
+    .plot-shell svg { width: 100%; height: auto; display: block; }
+    .roof-dot { transition: cx 0.45s var(--ease), cy 0.45s var(--ease); }
+
+    /* Data Table */
+    .table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 16px; background: var(--surface); }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { padding: 11px 14px; text-align: left; border-bottom: 1px solid var(--border); white-space: nowrap; }
+    th { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--ink-3); background: var(--surface-soft); font-weight: 600; }
+    tr:last-child td { border-bottom: none; }
+    tr.active-row { background: var(--cobalt-soft); }
+
+    /* Straggler Flamegraph */
+    .straggler-list { display: flex; flex-direction: column; gap: 8px; }
+    .straggler-item {
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 12px 14px;
+      background: var(--surface-soft);
+      cursor: pointer;
+      transition: all 0.2s var(--ease);
+    }
+    .straggler-item:hover { border-color: var(--border-med); background: #fff; }
+    .straggler-item.active { border-color: var(--cobalt); background: #fff; box-shadow: 0 6px 18px -12px rgba(29, 47, 245, 0.35); }
+    .flame-bar {
+      display: flex;
+      height: 12px;
+      border-radius: 99px;
+      overflow: hidden;
+      background: var(--mist-deep);
+      margin-top: 8px;
+      gap: 2px;
+    }
+    .flame-seg { height: 100%; transition: width 0.45s var(--ease); }
+    .seg-pregap { background: #94a3b8; }
+    .seg-queue { background: #f59e0b; }
+    .seg-prefill { background: #1d2ff5; }
+    .seg-decode { background: #0d9488; }
+
+    .legend-row { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; color: var(--ink-2); }
+    .legend-item { display: inline-flex; align-items: center; gap: 6px; }
+    .legend-swatch { width: 10px; height: 10px; border-radius: 3px; }
+
+    /* Live AI Profiler */
+    .diag-input-row {
+      display: flex;
+      gap: 10px;
+      margin-bottom: 18px;
+      flex-wrap: wrap;
+    }
+    .diag-input {
+      flex: 1;
+      min-width: 240px;
+      height: 44px;
+      padding: 0 16px;
+      border-radius: 999px;
+      border: 1px solid var(--border-med);
+      background: var(--surface-soft);
+      font-family: 'Geist', sans-serif;
+      font-size: 14px;
+      color: var(--ink);
+      outline: none;
+    }
+    .diag-input:focus { border-color: var(--cobalt); background: #fff; }
+    .finding-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 14px;
+      margin-top: 14px;
+    }
+    .finding-card {
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 18px;
+      background: var(--surface-soft);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .finding-title { font-weight: 700; font-size: 14.5px; color: var(--ink); }
+    .finding-text { font-size: 13px; color: var(--ink-2); }
+    .finding-action {
+      margin-top: auto;
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
+      font-size: 12.5px;
+      color: var(--ink);
+      font-weight: 500;
+    }
+
+    /* Interactive Excalidraw Pan/Zoom Board */
+    .board-stage {
+      position: relative;
+      height: 540px;
+      border: 1px solid var(--border-med);
+      border-radius: 22px;
+      background: #fafbfd;
+      overflow: hidden;
+      cursor: grab;
+      user-select: none;
+    }
+    .board-stage.dragging { cursor: grabbing; }
+    .board-inner {
+      transform-origin: 0 0;
+      width: 1640px;
+      height: 900px;
+      will-change: transform;
+    }
+    .board-inner img {
+      width: 100%;
+      height: 100%;
+      display: block;
+      pointer-events: none;
+    }
+    .board-toolbar {
+      position: absolute;
+      right: 16px;
+      bottom: 16px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      background: rgba(255, 255, 255, 0.92);
+      backdrop-filter: blur(12px);
+      border: 1px solid var(--border-med);
+      border-radius: 999px;
+      padding: 5px 8px;
+      box-shadow: 0 8px 20px -10px rgba(15, 20, 36, 0.18);
+    }
+    .board-toolbar button {
+      border: none;
+      background: transparent;
+      color: var(--ink);
+      font-family: 'Geist Mono', monospace;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 5px 10px;
+      border-radius: 999px;
+      cursor: pointer;
+    }
+    .board-toolbar button:hover { background: var(--cobalt-soft); color: var(--cobalt); }
+
+    footer {
+      max-width: 1260px;
+      margin: 0 auto;
+      padding: 0 24px 48px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+      color: var(--ink-3);
+      font-size: 13px;
+    }
+    footer a { color: var(--ink-2); text-decoration: none; font-weight: 500; }
+    footer a:hover { color: var(--cobalt); }
+
+    @media (max-width: 980px) {
+      .kpi-grid, .controls-panel { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .split-2, .split-eq { grid-template-columns: 1fr; }
+      .nav-links { display: none; }
+      .hero-card { padding: 30px 24px; }
+      .card { padding: 24px 20px; }
+    }
+    @media (max-width: 600px) {
+      .kpi-grid, .controls-panel { grid-template-columns: 1fr; }
+      .policy-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+  </style>
+</head>
+<body>
+  <div class="nav-wrap" id="navWrap">
+    <nav class="nav-bar" aria-label="Primary navigation">
+      <a class="brand font-display" href="#top">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 17l6-6 4 4 8-8"/>
+            <path d="M17 7h4v4"/>
+          </svg>
+        </span>
+        <span>PerfLens</span>
+      </a>
+      <div class="nav-links">
+        <a href="#scheduler">KV Scheduler</a>
+        <a href="#roofline">Hardware Roofline</a>
+        <a href="#stragglers">p99 Flamegraph</a>
+        <a href="#diagnose">Live Profiler</a>
+        <a href="#architecture">Architecture</a>
+      </div>
+      <div class="nav-right">
+        <span class="status-pill mono" id="apiStatusPill">
+          <span class="status-dot"></span>
+          <span id="apiStatusText">4,976 HF Turns</span>
+        </span>
+        <a class="btn-primary" href="https://github.com/ritwikareddykancharla/perflens-ai-infra" target="_blank" rel="noopener">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5.08-1.25-.27-2.48-1-3.5.28-1.15.28-2.35 0-3.5 0 0-1 0-3 1.5-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.403 5.403 0 0 0 4 9c0 3.5 3 5.5 6 5.5-.39.49-.68 1.05-.85 1.65-.17.6-.22 1.23-.15 1.85v4"/><path d="M9 18c-4.51 2-5-2-7-2"/></svg>
+          GitHub
+        </a>
+      </div>
+    </nav>
+  </div>
+
+  <main class="container" id="top">
+    <!-- Hero Editorial Frame -->
+    <section class="card hero-card">
+      <div class="eyebrow mono">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="3"/><path d="M12 2v4m0 12v4M4.93 4.93l2.83 2.83m8.48 8.48l2.83 2.83M2 12h4m12 0h4M4.93 19.07l2.83-2.83m8.48-8.48l2.83-2.83"/></svg>
+        REAL TRACES · SAMMSHEN/LMCACHE-AGENTIC-TRACES · H200 / TPU V5P / TRAINIUM2
+      </div>
+      <h1 class="hero-title font-display">
+        <span class="reveal-mask"><span class="reveal-line">Multi-turn KV-cache routing &amp;</span></span>
+        <span class="reveal-mask"><span class="reveal-line d2">hardware roofline <span class="font-serif-accent">precision</span></span></span>
+      </h1>
+      <p class="hero-sub">
+        Simulate Radix-Tree prefix-affinity scheduling with leaf-first LRU eviction across <strong>4,976 real agentic turns</strong> (125.3M prompt tokens, 96.5% prefix overlap) and diagnose prefill vs. decode kernel bottlenecks across NVIDIA H200 SXM, Google TPU v5p, and AWS Trainium2.
+      </p>
+
+      <div class="preset-row" id="presetRow">
+        <span class="preset-label">Presets</span>
+        <button class="chip active" data-preset="h200_4x_64gb">4x H200 · 64 GB KV</button>
+        <button class="chip" data-preset="h200_4x_24gb_pressure">4x H200 · 24 GB Pressure</button>
+        <button class="chip" data-preset="h200_8x_64gb_130k">8x H200 · 133K Context</button>
+        <button class="chip" data-preset="tpu_v5p_8x_48gb">8x TPU v5p · v5p-8</button>
+        <button class="chip" data-preset="trainium2_6x_48gb">6x Trainium2 · Iso-FLOPs</button>
+      </div>
+
+      <div class="kpi-grid">
+        <div class="kpi-tile">
+          <div class="kpi-label"><span>Prefix Hit Rate</span><span class="badge-cobalt mono" id="kpiHitBadge">+26.6 pp</span></div>
+          <div class="kpi-val font-display mono" id="kpiHitVal">95.9%</div>
+          <div class="kpi-delta" id="kpiHitSub">vs 69.4% Round-Robin</div>
+        </div>
+        <div class="kpi-tile">
+          <div class="kpi-label"><span>p95 TTFT</span><span class="badge-good mono" id="kpiTtftBadge">9.73x faster</span></div>
+          <div class="kpi-val font-display mono" id="kpiTtftVal">322 ms</div>
+          <div class="kpi-delta" id="kpiTtftSub">p99: 775 ms · p50: 127 ms</div>
+        </div>
+        <div class="kpi-tile">
+          <div class="kpi-label"><span>GPU Goodput</span><span class="badge-good mono" id="kpiGoodputBadge">1.53x gain</span></div>
+          <div class="kpi-val font-display mono" id="kpiGoodputVal">32.5K tok/s</div>
+          <div class="kpi-delta" id="kpiGoodputSub">0.59% wasted recompute</div>
+        </div>
+        <div class="kpi-tile">
+          <div class="kpi-label"><span>Eviction Churn</span><span class="badge-amber mono" id="kpiChurnBadge">2.9%</span></div>
+          <div class="kpi-val font-display mono" id="kpiChurnVal">125.3M tok</div>
+          <div class="kpi-delta" id="kpiChurnSub">118 SWE-bench sessions · 0.71s p50 gap</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 1: Multi-Replica KV-Cache Prefix Scheduler -->
+    <section class="card reveal" id="scheduler">
+      <div class="sec-head">
+        <div>
+          <div class="sec-kicker mono">01 · RADIX-TREE PREFIX ROUTING</div>
+          <h2 class="sec-title font-display">Multi-Replica KV-Cache Scheduler &amp; HBM Heat Map</h2>
+          <p class="sec-desc">Tune replica count, per-replica KV HBM cap, context scale, and routing policy to replay all 4,976 real inter-turn arrivals live.</p>
+        </div>
+        <div class="seg-control" id="policySeg" role="tablist" aria-label="Routing Policy">
+          <button data-policy="round_robin">Round-Robin</button>
+          <button data-policy="least_loaded">Least-Loaded</button>
+          <button data-policy="prefix_affinity" class="active">Prefix-Affinity + LRU</button>
+        </div>
+      </div>
+
+      <div class="controls-panel">
+        <div class="ctrl-group">
+          <label class="ctrl-label" for="slReplicas">Replicas <span class="ctrl-val mono" id="valReplicas">4 GPUs</span></label>
+          <input type="range" id="slReplicas" min="2" max="12" step="1" value="4" />
+        </div>
+        <div class="ctrl-group">
+          <label class="ctrl-label" for="slKvGb">KV Cache / Replica <span class="ctrl-val mono" id="valKvGb">64 GB</span></label>
+          <input type="range" id="slKvGb" min="16" max="160" step="8" value="64" />
+        </div>
+        <div class="ctrl-group">
+          <label class="ctrl-label" for="slCtxScale">Context Scale <span class="ctrl-val mono" id="valCtxScale">1.00x (76K max)</span></label>
+          <input type="range" id="slCtxScale" min="0.5" max="2.0" step="0.25" value="1.0" />
+        </div>
+        <div class="ctrl-group">
+          <label class="ctrl-label" for="selSchedAcc">Cluster Silicon <span class="ctrl-val mono" id="valSimMs">ready</span></label>
+          <select id="selSchedAcc" style="height:34px;border-radius:10px;border:1px solid var(--border-med);background:#fff;padding:0 10px;font-family:'Geist',sans-serif;font-size:13px;color:var(--ink);">
+            <option value="h200">NVIDIA H200 SXM (989 TF)</option>
+            <option value="tpu_v5p">Google TPU v5p (459 TF)</option>
+            <option value="trainium2">AWS Trainium2 (650 TF)</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="split-2">
+        <div>
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;">
+            <strong style="font-size:14px;">Per-Replica Radix HBM Occupancy &amp; Prefix Hit Heat</strong>
+            <span class="mono" style="font-size:12px;color:var(--ink-3);" id="replicaPoolMeta">256-tok KV blocks · 70B BF16 GQA</span>
+          </div>
+          <div class="replica-grid" id="replicaGrid"></div>
+
+          <div style="margin-top:20px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">
+              <strong style="font-size:14px;">Trace Replay Trajectory (4,976 Turns in 24 Buckets)</strong>
+              <div class="legend-row">
+                <span class="legend-item"><span class="legend-swatch" style="background:#1d2ff5;"></span>Prefix Hit %</span>
+                <span class="legend-item"><span class="legend-swatch" style="background:#0d9488;"></span>p95 TTFT</span>
+              </div>
+            </div>
+            <div class="plot-shell">
+              <svg id="timelineSvg" viewBox="0 0 680 185" aria-label="Scheduler trace replay timeline"></svg>
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;">
+            <strong style="font-size:14px;">3-Policy Head-to-Head Benchmark</strong>
+            <span class="mono" style="font-size:12px;color:var(--ink-3);">Identical real trace replay</span>
+          </div>
+          <div class="policy-list" id="policyList"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 2: Hardware Roofline & Kernel Bottleneck Analyzer -->
+    <section class="card reveal" id="roofline">
+      <div class="sec-head">
+        <div>
+          <div class="sec-kicker mono">02 · SILICON ROOFLINE PHYSICS</div>
+          <h2 class="sec-title font-display">Hardware Roofline &amp; Kernel Bottleneck Profiler</h2>
+          <p class="sec-desc">Exact log-log BF16 roofline curves for NVIDIA H200 SXM, Google TPU v5p, and AWS Trainium2 with live prefill vs. decode operating points and batch-size scaling.</p>
+        </div>
+        <div class="seg-control" id="accSeg" role="tablist" aria-label="Accelerator">
+          <button data-acc="h200" class="active">H200 SXM</button>
+          <button data-acc="tpu_v5p">TPU v5p</button>
+          <button data-acc="trainium2">Trainium2</button>
+        </div>
+      </div>
+
+      <div class="controls-panel">
+        <div class="ctrl-group">
+          <label class="ctrl-label" for="slBatch">Batch Size <span class="ctrl-val mono" id="valBatch">B = 16</span></label>
+          <input type="range" id="slBatch" min="1" max="128" step="1" value="16" />
+        </div>
+        <div class="ctrl-group">
+          <label class="ctrl-label" for="slSeqLen">Sequence Length <span class="ctrl-val mono" id="valSeqLen">32,768 tok</span></label>
+          <input type="range" id="slSeqLen" min="4096" max="131072" step="4096" value="32768" />
+        </div>
+        <div class="ctrl-group">
+          <label class="ctrl-label" for="slKvHit">KV Prefix Hit Rate <span class="ctrl-val mono" id="valKvHit">96%</span></label>
+          <input type="range" id="slKvHit" min="0" max="98" step="1" value="96" />
+        </div>
+        <div class="ctrl-group" style="justify-content:flex-end;">
+          <button class="btn-secondary" id="btnSyncHit" type="button" style="justify-content:center;">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+            Sync Hit % from Scheduler
+          </button>
+        </div>
+      </div>
+
+      <div class="split-2">
+        <div class="plot-shell">
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;flex-wrap:wrap;gap:8px;">
+            <strong style="font-size:13.5px;" id="roofTitle">NVIDIA H200 SXM · Ridge 206.0 FLOPs/Byte</strong>
+            <div class="legend-row">
+              <span class="legend-item"><span class="legend-swatch" style="background:#1d2ff5;"></span>Prefill Op</span>
+              <span class="legend-item"><span class="legend-swatch" style="background:#0d9488;"></span>Decode Op</span>
+              <span class="legend-item"><span class="legend-swatch" style="background:#6d28d9;"></span>Batch Sweep (1-256)</span>
+            </div>
+          </div>
+          <svg id="rooflineSvg" viewBox="0 0 680 390" aria-label="Interactive Log-Log Hardware Roofline Plot"></svg>
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:14px;">
+          <div class="card-tight" style="background:var(--surface-soft);border:1px solid var(--border);">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+              <strong style="font-size:14px;">Prefill vs. Decode Operating Points</strong>
+              <span class="badge-cobalt mono" id="roofSpeedupBadge">11.4x KV speedup</span>
+            </div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+              <div class="pm-box">
+                <span class="pm-lbl">PREFILL AI / REGIME</span>
+                <span class="pm-v mono" id="roofPrefillAi">--</span>
+                <div style="font-size:11.5px;color:var(--ink-2);margin-top:3px;" id="roofPrefillSub">--</div>
+              </div>
+              <div class="pm-box">
+                <span class="pm-lbl">DECODE AI / REGIME</span>
+                <span class="pm-v mono" id="roofDecodeAi">--</span>
+                <div style="font-size:11.5px;color:var(--ink-2);margin-top:3px;" id="roofDecodeSub">--</div>
+              </div>
+              <div class="pm-box">
+                <span class="pm-lbl">PREFILL TTFT</span>
+                <span class="pm-v mono" id="roofPrefillMs">--</span>
+                <div style="font-size:11.5px;color:var(--ink-2);margin-top:3px;" id="roofColdMs">Cold: --</div>
+              </div>
+              <div class="pm-box">
+                <span class="pm-lbl">DECODE THROUGHPUT</span>
+                <span class="pm-v mono" id="roofDecodeTps">--</span>
+                <div style="font-size:11.5px;color:var(--ink-2);margin-top:3px;" id="roofTpot">TPOT: --</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card-tight" style="background:var(--surface-soft);border:1px solid var(--border);">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+              <strong style="font-size:13.5px;">Chip HBM Capacity Budget (70B TP=4 Shard)</strong>
+              <span class="mono" style="font-size:12px;font-weight:600;" id="hbmSummaryText">--</span>
+            </div>
+            <div class="bar-track" style="height:10px;">
+              <div class="bar-fill" id="hbmBarFill" style="width:45%;background:var(--cobalt);"></div>
+            </div>
+            <div style="font-size:12px;color:var(--ink-2);" id="roofBottleneckNote">--</div>
+          </div>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Accelerator</th>
+                  <th>Peak / HBM</th>
+                  <th>Ridge</th>
+                  <th>TTFT</th>
+                  <th>Decode</th>
+                </tr>
+              </thead>
+              <tbody id="accCompareBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 3: p99 Straggler Flamegraph & Latency Waterfall -->
+    <section class="card reveal" id="stragglers">
+      <div class="sec-head">
+        <div>
+          <div class="sec-kicker mono">03 · TAIL LATENCY FORENSICS</div>
+          <h2 class="sec-title font-display">p99 Straggler Waterfall &amp; Eviction Forensics</h2>
+          <p class="sec-desc">Inspect the slowest real agentic turns in the simulated cluster — separating inter-turn tool <span class="mono">pre_gap</span>, scheduler queue wait, uncached prefill recompute, and decode.</p>
+        </div>
+        <div class="legend-row">
+          <span class="legend-item"><span class="legend-swatch seg-pregap"></span>Tool pre_gap</span>
+          <span class="legend-item"><span class="legend-swatch seg-queue"></span>Queue Wait</span>
+          <span class="legend-item"><span class="legend-swatch seg-prefill"></span>Prefill Recompute</span>
+          <span class="legend-item"><span class="legend-swatch seg-decode"></span>Decode</span>
+        </div>
+      </div>
+
+      <div class="split-eq">
+        <div class="straggler-list" id="stragglerList"></div>
+        <div class="card-tight" style="background:var(--surface-soft);border:1px solid var(--border);" id="stragglerDetail">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:14px;">
+            <div>
+              <div class="mono" style="font-size:11px;color:var(--ink-3);">SELECTED STRAGGLER TURN</div>
+              <strong style="font-size:15px;" id="stDetailSession">--</strong>
+            </div>
+            <span class="badge-rose mono" id="stDetailBadge">--</span>
+          </div>
+          <div id="stWaterfallBars" style="display:flex;flex-direction:column;gap:12px;"></div>
+          <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border);display:grid;grid-template-columns:repeat(3,1fr);gap:10px;" id="stDetailGrid"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 4: Live Bedrock Performance Diagnosis -->
+    <section class="card reveal" id="diagnose">
+      <div class="sec-head">
+        <div>
+          <div class="sec-kicker mono">04 · LIVE AI INFRASTRUCTURE PROFILER</div>
+          <h2 class="sec-title font-display">Root-Cause Performance Recommendations</h2>
+          <p class="sec-desc">Invokes Amazon Bedrock Nova Lite (<span class="mono">us.amazon.nova-lite-v1:0</span>) with deterministic roofline fallback to synthesize root-cause tuning actions from your live telemetry.</p>
+        </div>
+        <span class="badge-cobalt mono" id="diagSourceBadge">Ready · On-Demand</span>
+      </div>
+
+      <div class="diag-input-row">
+        <input class="diag-input" id="diagQuestion" type="text" value="Identify the primary p99 TTFT and HBM bottleneck in this cluster configuration and recommend 3 serving optimizations." aria-label="Diagnosis prompt" />
+        <button class="btn-primary" id="btnDiagnose" type="button">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+          Run Live Diagnosis
+        </button>
+      </div>
+
+      <div id="diagOutput" style="display:none;">
+        <div style="padding:16px 18px;border-radius:16px;background:var(--cobalt-soft);border:1px solid var(--cobalt-mid);color:var(--ink);font-size:14px;" id="diagSummary"></div>
+        <div class="finding-grid" id="diagFindings"></div>
+      </div>
+    </section>
+
+    <!-- Section 5: Interactive Pan/Zoom Excalidraw Architecture Board -->
+    <section class="card reveal" id="architecture">
+      <div class="sec-head">
+        <div>
+          <div class="sec-kicker mono">05 · SYSTEM ARCHITECTURE BLUEPRINT</div>
+          <h2 class="sec-title font-display">Interactive Excalidraw Architecture Board</h2>
+          <p class="sec-desc">Drag to pan, scroll or use controls to zoom across the ingestion pipeline, radix-tree scheduler, roofline engine, and serverless CloudFront + Lambda topology.</p>
+        </div>
+        <div style="display:flex;gap:8px;">
+          <a class="btn-secondary" href="/architecture.svg" target="_blank" rel="noopener">Open SVG</a>
+          <a class="btn-secondary" href="/architecture.excalidraw" download="perflens-architecture.excalidraw">Export .excalidraw</a>
+        </div>
+      </div>
+
+      <div class="board-stage" id="boardStage">
+        <div class="board-inner" id="boardInner">
+          <img src="/architecture.svg" alt="PerfLens System Architecture Excalidraw Diagram" draggable="false" />
+        </div>
+        <div class="board-toolbar">
+          <button type="button" id="btnZoomOut" title="Zoom out">-</button>
+          <span class="mono" style="font-size:11.5px;color:var(--ink-2);padding:0 4px;" id="zoomPct">74%</span>
+          <button type="button" id="btnZoomIn" title="Zoom in">+</button>
+          <button type="button" id="btnZoomReset" title="Reset view">Fit</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div><strong>PerfLens</strong> · Multi-Turn LLM KV-Cache Prefix Scheduler &amp; Hardware Roofline Profiler</div>
+    <div class="mono" style="font-size:12px;">
+      Dataset: <a href="https://huggingface.co/datasets/sammshen/lmcache-agentic-traces" target="_blank" rel="noopener">sammshen/lmcache-agentic-traces</a> · Serverless AWS CloudFront + Lambda + Bedrock
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      'use strict';
+
+      const PRESETS = {
+        h200_4x_64gb: { replicas: 4, kvGb: 64, policy: 'prefix_affinity', ctxScale: 1.0, acc: 'h200', batch: 16, seqLen: 32768 },
+        h200_4x_24gb_pressure: { replicas: 4, kvGb: 24, policy: 'prefix_affinity', ctxScale: 1.0, acc: 'h200', batch: 16, seqLen: 32768 },
+        h200_8x_64gb_130k: { replicas: 8, kvGb: 64, policy: 'prefix_affinity', ctxScale: 1.75, acc: 'h200', batch: 16, seqLen: 65536 },
+        tpu_v5p_8x_48gb: { replicas: 8, kvGb: 48, policy: 'prefix_affinity', ctxScale: 1.0, acc: 'tpu_v5p', batch: 16, seqLen: 32768 },
+        trainium2_6x_48gb: { replicas: 6, kvGb: 48, policy: 'prefix_affinity', ctxScale: 1.0, acc: 'trainium2', batch: 16, seqLen: 32768 },
+      };
+
+      const state = {
+        preset: 'h200_4x_64gb',
+        replicas: 4,
+        kvGb: 64,
+        policy: 'prefix_affinity',
+        ctxScale: 1.0,
+        acc: 'h200',
+        batch: 16,
+        seqLen: 32768,
+        kvHitPct: 96,
+        lastScheduler: null,
+        lastRoofline: null,
+        selectedStragglerIdx: 0,
+      };
+
+      const $ = (id) => document.getElementById(id);
+
+      // Persist & restore state strictly via window.location.hash
+      function readHashState() {
+        const raw = (window.location.hash || '').replace(/^#/, '');
+        if (!raw || !raw.includes('=')) return;
+        const params = new URLSearchParams(raw);
+        if (params.get('p') && PRESETS[params.get('p')]) state.preset = params.get('p');
+        if (params.get('rep')) state.replicas = Math.max(2, Math.min(12, parseInt(params.get('rep'), 10) || 4));
+        if (params.get('kv')) state.kvGb = Math.max(16, Math.min(160, parseInt(params.get('kv'), 10) || 64));
+        if (params.get('pol')) state.policy = params.get('pol');
+        if (params.get('cs')) state.ctxScale = Math.max(0.5, Math.min(2.0, parseFloat(params.get('cs')) || 1.0));
+        if (params.get('acc')) state.acc = params.get('acc');
+        if (params.get('b')) state.batch = Math.max(1, Math.min(128, parseInt(params.get('b'), 10) || 16));
+        if (params.get('seq')) state.seqLen = Math.max(4096, Math.min(131072, parseInt(params.get('seq'), 10) || 32768));
+        if (params.get('hit')) state.kvHitPct = Math.max(0, Math.min(98, parseInt(params.get('hit'), 10) || 96));
+      }
+
+      function writeHashState() {
+        const params = new URLSearchParams({
+          p: state.preset,
+          rep: String(state.replicas),
+          kv: String(state.kvGb),
+          pol: state.policy,
+          cs: String(state.ctxScale),
+          acc: state.acc,
+          b: String(state.batch),
+          seq: String(state.seqLen),
+          hit: String(state.kvHitPct),
+        });
+        history.replaceState(null, '', '#' + params.toString());
+      }
+
+      function syncControlsUI() {
+        $('slReplicas').value = state.replicas;
+        $('valReplicas').textContent = state.replicas + ' GPUs';
+        $('slKvGb').value = state.kvGb;
+        $('valKvGb').textContent = state.kvGb + ' GB';
+        $('slCtxScale').value = state.ctxScale;
+        $('valCtxScale').textContent = state.ctxScale.toFixed(2) + 'x (' + Math.round(76 * state.ctxScale) + 'K max)';
+        $('selSchedAcc').value = state.acc;
+        $('slBatch').value = state.batch;
+        $('valBatch').textContent = 'B = ' + state.batch;
+        $('slSeqLen').value = state.seqLen;
+        $('valSeqLen').textContent = state.seqLen.toLocaleString() + ' tok';
+        $('slKvHit').value = state.kvHitPct;
+        $('valKvHit').textContent = state.kvHitPct + '%';
+
+        document.querySelectorAll('#policySeg button').forEach((btn) => {
+          btn.classList.toggle('active', btn.dataset.policy === state.policy);
+        });
+        document.querySelectorAll('#accSeg button').forEach((btn) => {
+          btn.classList.toggle('active', btn.dataset.acc === state.acc);
+        });
+        document.querySelectorAll('#presetRow .chip').forEach((btn) => {
+          btn.classList.toggle('active', btn.dataset.preset === state.preset);
+        });
+      }
+
+      function fmtMs(v) {
+        if (v >= 1000) return (v / 1000).toFixed(2) + ' s';
+        return Math.round(v).toLocaleString() + ' ms';
+      }
+
+      function fmtNum(v) {
+        if (v >= 1e6) return (v / 1e6).toFixed(1) + 'M';
+        if (v >= 1e3) return (v / 1e3).toFixed(1) + 'K';
+        return String(Math.round(v));
+      }
+
+      function escapeHtml(s) {
+        return String(s)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;');
+      }
+
+      // Render Hero KPIs & Scheduler views
+      function renderScheduler(data) {
+        state.lastScheduler = data;
+        const sel = data.selected;
+        const m = sel.metrics;
+        const comp = data.comparisons || {};
+        const rr = comp.round_robin || m;
+        const sp = data.speedup_vs_round_robin || {};
+
+        $('valSimMs').textContent = (data.runtime_ms ? data.runtime_ms + ' ms live' : 'synced');
+
+        // Update Hero KPIs dynamically
+        $('kpiHitVal').textContent = m.prefix_hit_rate_pct.toFixed(1) + '%';
+        const hitDiff = (m.prefix_hit_rate_pct - rr.prefix_hit_rate_pct).toFixed(1);
+        $('kpiHitBadge').textContent = (Number(hitDiff) >= 0 ? '+' : '') + hitDiff + ' pp';
+        $('kpiHitSub').textContent = 'vs ' + rr.prefix_hit_rate_pct.toFixed(1) + '% Round-Robin';
+
+        $('kpiTtftVal').textContent = fmtMs(m.ttft_p95_ms);
+        const ttftGain = rr.ttft_p95_ms / Math.max(1, m.ttft_p95_ms);
+        $('kpiTtftBadge').textContent = ttftGain >= 1.05 ? ttftGain.toFixed(2) + 'x faster' : 'baseline';
+        $('kpiTtftSub').textContent = 'p99: ' + fmtMs(m.ttft_p99_ms) + ' · p50: ' + fmtMs(m.ttft_p50_ms);
+
+        $('kpiGoodputVal').textContent = (m.gpu_goodput_tok_s / 1000).toFixed(1) + 'K tok/s';
+        const gpGain = m.gpu_goodput_tok_s / Math.max(1, rr.gpu_goodput_tok_s);
+        $('kpiGoodputBadge').textContent = gpGain.toFixed(2) + 'x goodput';
+        $('kpiGoodputSub').textContent = m.compute_waste_pct.toFixed(2) + '% wasted recompute';
+
+        $('kpiChurnVal').textContent = fmtNum(m.total_prompt_tokens) + ' tok';
+        $('kpiChurnBadge').textContent = m.eviction_churn_pct.toFixed(1) + '% churn';
+        $('kpiChurnBadge').className = 'mono ' + (m.eviction_churn_pct > 20 ? 'badge-rose' : m.eviction_churn_pct > 8 ? 'badge-amber' : 'badge-good');
+        $('kpiChurnSub').textContent = sel.sessions_simulated + ' sessions · ' + m.evicted_blocks.toLocaleString() + ' evicted blks';
+
+        // Per-replica heat/hit cards
+        const grid = $('replicaGrid');
+        grid.innerHTML = sel.per_replica.map((r) => {
+          const hit = r.prefix_hit_rate_pct;
+          const occ = r.kv_occupancy_pct;
+          const hitBg = hit >= 85 ? 'var(--teal-soft)' : hit >= 60 ? 'var(--cobalt-soft)' : 'var(--rose-soft)';
+          const hitClr = hit >= 85 ? 'var(--teal)' : hit >= 60 ? 'var(--cobalt)' : 'var(--rose)';
+          const barClr = occ >= 92 ? 'var(--rose)' : occ >= 75 ? 'var(--amber)' : 'var(--cobalt)';
+          return (
+            '<div class="replica-card">' +
+              '<div class="replica-top">' +
+                '<span class="replica-name mono">' + escapeHtml(r.label) + '</span>' +
+                '<span class="replica-hit mono" style="background:' + hitBg + ';color:' + hitClr + ';">' + hit.toFixed(1) + '% hit</span>' +
+              '</div>' +
+              '<div style="display:flex;justify-content:space-between;font-size:11.5px;color:var(--ink-2);">' +
+                '<span>HBM KV Cache</span>' +
+                '<span class="mono">' + r.kv_used_gb.toFixed(1) + ' / ' + r.kv_capacity_gb.toFixed(0) + ' GB</span>' +
+              '</div>' +
+              '<div class="bar-track"><div class="bar-fill" style="width:' + Math.min(100, occ) + '%;background:' + barClr + ';"></div></div>' +
+              '<div class="replica-meta mono">' +
+                '<span>Turns: ' + r.turns_served + '</span>' +
+                '<span>Sessions: ' + r.unique_sessions + '</span>' +
+                '<span>Evicts: ' + r.eviction_events + '</span>' +
+                '<span>Prefill: ' + Math.round(r.avg_prefill_ms) + 'ms</span>' +
+              '</div>' +
+            '</div>'
+          );
+        }).join('');
+
+        // Policy comparison list
+        const labels = {
+          round_robin: { name: 'Round-Robin', tag: 'Stateless Baseline', color: '#94a3b8' },
+          least_loaded: { name: 'Least-Loaded', tag: 'Queue-Aware Only', color: '#f59e0b' },
+          prefix_affinity: { name: 'Radix-Tree Prefix-Affinity + LRU', tag: 'PerfLens Optimal', color: '#1d2ff5' },
+        };
+        const pList = $('policyList');
+        pList.innerHTML = ['prefix_affinity', 'least_loaded', 'round_robin'].map((pk) => {
+          const pm = comp[pk];
+          if (!pm) return '';
+          const meta = labels[pk];
+          const isSel = pk === data.config.policy;
+          return (
+            '<div class="policy-row ' + (isSel ? 'selected' : '') + '" data-pick-policy="' + pk + '" style="cursor:pointer;">' +
+              '<div class="policy-row-head">' +
+                '<div class="policy-row-title">' +
+                  '<span style="width:9px;height:9px;border-radius:50%;background:' + meta.color + ';"></span>' +
+                  '<span>' + meta.name + '</span>' +
+                '</div>' +
+                '<span class="mono ' + (pk === 'prefix_affinity' ? 'badge-cobalt' : 'badge-amber') + '">' + meta.tag + '</span>' +
+              '</div>' +
+              '<div class="bar-track" style="height:8px;margin-bottom:10px;">' +
+                '<div class="bar-fill" style="width:' + Math.min(100, pm.prefix_hit_rate_pct) + '%;background:' + meta.color + ';"></div>' +
+              '</div>' +
+              '<div class="policy-metrics mono">' +
+                '<div class="pm-box"><span class="pm-lbl">PREFIX HIT</span><span class="pm-v">' + pm.prefix_hit_rate_pct.toFixed(1) + '%</span></div>' +
+                '<div class="pm-box"><span class="pm-lbl">p95 TTFT</span><span class="pm-v">' + fmtMs(pm.ttft_p95_ms) + '</span></div>' +
+                '<div class="pm-box"><span class="pm-lbl">GOODPUT</span><span class="pm-v">' + (pm.gpu_goodput_tok_s / 1000).toFixed(1) + 'K</span></div>' +
+                '<div class="pm-box"><span class="pm-lbl">CHURN</span><span class="pm-v">' + pm.eviction_churn_pct.toFixed(1) + '%</span></div>' +
+              '</div>' +
+            '</div>'
+          );
+        }).join('');
+
+        pList.querySelectorAll('[data-pick-policy]').forEach((el) => {
+          el.addEventListener('click', () => {
+            state.policy = el.dataset.pickPolicy;
+            syncControlsUI();
+            writeHashState();
+            fetchScheduler();
+          });
+        });
+
+        renderTimelineSvg(sel.timeline || []);
+        renderStragglers(sel.stragglers || []);
+      }
+
+      function renderTimelineSvg(points) {
+        const svg = $('timelineSvg');
+        if (!points.length) { svg.innerHTML = ''; return; }
+        const W = 680, H = 185, padL = 44, padR = 46, padT = 18, padB = 28;
+        const cw = W - padL - padR, ch = H - padT - padB;
+        const maxTtft = Math.max(500, ...points.map((p) => p.p95_ttft_ms));
+
+        const xAt = (i) => padL + (i / Math.max(1, points.length - 1)) * cw;
+        const yHit = (v) => padT + ch - (Math.max(0, Math.min(100, v)) / 100) * ch;
+        const yTtft = (v) => padT + ch - (Math.min(maxTtft, v) / maxTtft) * ch;
+
+        const hitPath = points.map((p, i) => (i === 0 ? 'M' : 'L') + xAt(i).toFixed(1) + ' ' + yHit(p.hit_rate_pct).toFixed(1)).join(' ');
+        const hitArea = hitPath + ' L ' + xAt(points.length - 1).toFixed(1) + ' ' + (padT + ch) + ' L ' + padL + ' ' + (padT + ch) + ' Z';
+        const ttftPath = points.map((p, i) => (i === 0 ? 'M' : 'L') + xAt(i).toFixed(1) + ' ' + yTtft(p.p95_ttft_ms).toFixed(1)).join(' ');
+
+        let gridLines = '';
+        [0, 50, 100].forEach((pct) => {
+          const y = yHit(pct);
+          gridLines += '<line x1="' + padL + '" y1="' + y.toFixed(1) + '" x2="' + (W - padR) + '" y2="' + y.toFixed(1) + '" stroke="#e2e8f0" stroke-dasharray="3 4"/>';
+          gridLines += '<text x="' + (padL - 8) + '" y="' + (y + 4).toFixed(1) + '" text-anchor="end" fill="#7c8598" font-family="Geist Mono, monospace" font-size="10">' + pct + '%</text>';
+        });
+
+        svg.innerHTML =
+          '<defs><linearGradient id="hitGrad" x1="0" y1="0" x2="0" y2="1">' +
+            '<stop offset="0%" stop-color="#1d2ff5" stop-opacity="0.18"/>' +
+            '<stop offset="100%" stop-color="#1d2ff5" stop-opacity="0.01"/>' +
+          '</linearGradient></defs>' +
+          gridLines +
+          '<path d="' + hitArea + '" fill="url(#hitGrad)"/>' +
+          '<path d="' + hitPath + '" fill="none" stroke="#1d2ff5" stroke-width="2.2" stroke-linecap="round"/>' +
+          '<path d="' + ttftPath + '" fill="none" stroke="#0d9488" stroke-width="2" stroke-dasharray="5 4" stroke-linecap="round"/>' +
+          '<text x="' + (W - padR + 6) + '" y="' + (padT + 8) + '" fill="#0d9488" font-family="Geist Mono, monospace" font-size="10">' + fmtMs(maxTtft) + '</text>' +
+          '<text x="' + (W - padR + 6) + '" y="' + (padT + ch + 4) + '" fill="#0d9488" font-family="Geist Mono, monospace" font-size="10">0ms</text>' +
+          '<text x="' + padL + '" y="' + (H - 6) + '" fill="#7c8598" font-family="Geist Mono, monospace" font-size="10">Turn 1</text>' +
+          '<text x="' + (W - padR) + '" y="' + (H - 6) + '" text-anchor="end" fill="#7c8598" font-family="Geist Mono, monospace" font-size="10">Turn 4,976</text>';
+      }
+
+      // Render Interactive Log-Log Hardware Roofline Plot
+      function renderRoofline(data) {
+        state.lastRoofline = data;
+        const acc = data.accelerator;
+        const pre = data.prefill;
+        const dec = data.decode;
+        const mem = data.memory;
+
+        $('roofTitle').textContent = acc.name + ' · Ridge ' + acc.ridge_point.toFixed(1) + ' FLOPs/Byte (' + acc.peak_tflops_bf16 + ' TF · ' + acc.hbm_bw_tb_s + ' TB/s)';
+        $('roofSpeedupBadge').textContent = pre.kv_cache_speedup_x.toFixed(1) + 'x KV speedup';
+        $('roofPrefillAi').textContent = pre.arithmetic_intensity.toFixed(1) + ' FLOPs/B';
+        $('roofPrefillSub').textContent = pre.regime.replace('_', ' ') + ' · ' + pre.achieved_tflops.toFixed(0) + ' TF (' + pre.mfu_pct.toFixed(0) + '% MFU)';
+        $('roofDecodeAi').textContent = dec.arithmetic_intensity.toFixed(1) + ' FLOPs/B';
+        $('roofDecodeSub').textContent = dec.regime.replace('_', ' ') + ' · KV read ' + dec.kv_read_share_pct.toFixed(0) + '%';
+        $('roofPrefillMs').textContent = fmtMs(pre.total_ttft_ms);
+        $('roofColdMs').textContent = 'Cold cache: ' + fmtMs(pre.cold_cache_ttft_ms);
+        $('roofDecodeTps').textContent = Math.round(dec.throughput_tok_s).toLocaleString() + ' tok/s';
+        $('roofTpot').textContent = 'TPOT: ' + dec.tpot_ms.toFixed(2) + ' ms · ' + dec.per_user_tok_s.toFixed(1) + ' tok/s/user';
+
+        $('hbmSummaryText').textContent = mem.total_hbm_used_gb.toFixed(1) + ' / ' + mem.hbm_capacity_gb.toFixed(0) + ' GB (' + mem.hbm_pressure_pct.toFixed(0) + '%)';
+        $('hbmBarFill').style.width = Math.min(100, mem.hbm_pressure_pct) + '%';
+        $('hbmBarFill').style.background = mem.fits_in_hbm ? (mem.hbm_pressure_pct > 85 ? 'var(--amber)' : 'var(--cobalt)') : 'var(--rose)';
+        $('roofBottleneckNote').textContent = (data.bottlenecks && data.bottlenecks[0]) || '';
+
+        // Comparison table
+        $('accCompareBody').innerHTML = (data.comparison || []).map((c) => {
+          const isCur = c.id === acc.id;
+          return (
+            '<tr class="' + (isCur ? 'active-row' : '') + '">' +
+              '<td><strong>' + escapeHtml(c.name) + '</strong></td>' +
+              '<td class="mono">' + c.peak_tflops_bf16 + ' TF · ' + c.hbm_bw_tb_s + ' TB/s</td>' +
+              '<td class="mono">' + c.ridge_point.toFixed(1) + '</td>' +
+              '<td class="mono">' + fmtMs(c.prefill_ttft_ms) + '</td>' +
+              '<td class="mono">' + Math.round(c.decode_tok_s).toLocaleString() + ' tok/s</td>' +
+            '</tr>'
+          );
+        }).join('');
+
+        // Draw Log-Log Roofline SVG
+        const svg = $('rooflineSvg');
+        const W = 680, H = 390, padL = 62, padR = 26, padT = 26, padB = 46;
+        const cw = W - padL - padR, ch = H - padT - padB;
+        const minAi = 0.5, maxAi = 2048;
+        const minTf = 2, maxTf = 1500;
+        const lx = (ai) => {
+          const clamped = Math.max(minAi, Math.min(maxAi, ai));
+          return padL + ((Math.log10(clamped) - Math.log10(minAi)) / (Math.log10(maxAi) - Math.log10(minAi))) * cw;
+        };
+        const ly = (tf) => {
+          const clamped = Math.max(minTf, Math.min(maxTf, tf));
+          return padT + ch - ((Math.log10(clamped) - Math.log10(minTf)) / (Math.log10(maxTf) - Math.log10(minTf))) * ch;
+        };
+
+        const ridgeX = lx(acc.ridge_point);
+        const ridgeY = ly(acc.peak_tflops_bf16);
+
+        let grid = '';
+        // Shaded Memory-Bound vs Compute-Bound regions
+        grid += '<rect x="' + padL + '" y="' + padT + '" width="' + (ridgeX - padL).toFixed(1) + '" height="' + ch + '" fill="#0d9488" fill-opacity="0.035"/>';
+        grid += '<rect x="' + ridgeX.toFixed(1) + '" y="' + padT + '" width="' + (W - padR - ridgeX).toFixed(1) + '" height="' + ch + '" fill="#1d2ff5" fill-opacity="0.035"/>';
+
+        [1, 4, 16, 64, 256, 1024].forEach((ai) => {
+          const x = lx(ai);
+          grid += '<line x1="' + x.toFixed(1) + '" y1="' + padT + '" x2="' + x.toFixed(1) + '" y2="' + (padT + ch) + '" stroke="#e2e8f0" stroke-dasharray="3 4"/>';
+          grid += '<text x="' + x.toFixed(1) + '" y="' + (padT + ch + 18) + '" text-anchor="middle" fill="#64748b" font-family="Geist Mono, monospace" font-size="11">' + ai + '</text>';
+        });
+        [5, 20, 100, 500, 1000].forEach((tf) => {
+          const y = ly(tf);
+          grid += '<line x1="' + padL + '" y1="' + y.toFixed(1) + '" x2="' + (W - padR) + '" y2="' + y.toFixed(1) + '" stroke="#e2e8f0" stroke-dasharray="3 4"/>';
+          grid += '<text x="' + (padL - 10) + '" y="' + (y + 4).toFixed(1) + '" text-anchor="end" fill="#64748b" font-family="Geist Mono, monospace" font-size="11">' + tf + '</text>';
+        });
+
+        // Roofline theoretical & practical curves
+        const curve = data.roofline_curve || [];
+        const roofPath = curve.map((pt, i) => (i === 0 ? 'M' : 'L') + lx(pt.ai).toFixed(1) + ' ' + ly(pt.roof_tflops).toFixed(1)).join(' ');
+        const pracPath = curve.map((pt, i) => (i === 0 ? 'M' : 'L') + lx(pt.ai).toFixed(1) + ' ' + ly(pt.practical_tflops).toFixed(1)).join(' ');
+
+        // Batch sweep path for decode (B=1..256)
+        const sweep = data.batch_sweep || [];
+        const sweepPath = sweep.map((s, i) => (i === 0 ? 'M' : 'L') + lx(s.decode_ai).toFixed(1) + ' ' + ly(s.decode_tflops).toFixed(1)).join(' ');
+        const sweepDots = sweep.map((s) =>
+          '<circle cx="' + lx(s.decode_ai).toFixed(1) + '" cy="' + ly(s.decode_tflops).toFixed(1) + '" r="3.2" fill="#6d28d9" fill-opacity="0.7"><title>B=' + s.batch_size + ': AI=' + s.decode_ai + ', ' + s.decode_tflops + ' TF, ' + Math.round(s.decode_tok_s) + ' tok/s</title></circle>'
+        ).join('');
+
+        const px = lx(pre.arithmetic_intensity);
+        const py = ly(pre.achieved_tflops);
+        const dx = lx(dec.arithmetic_intensity);
+        const dy = ly(dec.achieved_tflops);
+
+        svg.innerHTML =
+          grid +
+          // Ridge guide
+          '<line x1="' + ridgeX.toFixed(1) + '" y1="' + padT + '" x2="' + ridgeX.toFixed(1) + '" y2="' + (padT + ch) + '" stroke="#475569" stroke-width="1.3" stroke-dasharray="5 5"/>' +
+          '<text x="' + (padL + 10) + '" y="' + (padT + 18) + '" fill="#0d9488" font-family="Geist Mono, monospace" font-size="11" font-weight="600">MEMORY-BOUND (HBM BW)</text>' +
+          '<text x="' + (W - padR - 8) + '" y="' + (padT + 18) + '" text-anchor="end" fill="#1d2ff5" font-family="Geist Mono, monospace" font-size="11" font-weight="600">COMPUTE-BOUND (BF16)</text>' +
+          // Curves
+          '<path d="' + roofPath + '" fill="none" stroke="#0f1424" stroke-width="2.6" stroke-linecap="round"/>' +
+          '<path d="' + pracPath + '" fill="none" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="6 4"/>' +
+          '<path d="' + sweepPath + '" fill="none" stroke="#6d28d9" stroke-width="1.8" stroke-opacity="0.7"/>' +
+          sweepDots +
+          // Ridge dot + label
+          '<circle cx="' + ridgeX.toFixed(1) + '" cy="' + ridgeY.toFixed(1) + '" r="5" fill="#0f1424"/>' +
+          '<rect x="' + (ridgeX - 58).toFixed(1) + '" y="' + (ridgeY - 26).toFixed(1) + '" width="116" height="19" rx="9" fill="#ffffff" stroke="#cbd5e1"/>' +
+          '<text x="' + ridgeX.toFixed(1) + '" y="' + (ridgeY - 13).toFixed(1) + '" text-anchor="middle" fill="#0f1424" font-family="Geist Mono, monospace" font-size="10.5" font-weight="600">Ridge ' + acc.ridge_point.toFixed(1) + '</text>' +
+          // Operating points (Prefill + Decode)
+          '<circle class="roof-dot" cx="' + px.toFixed(1) + '" cy="' + py.toFixed(1) + '" r="13" fill="#1d2ff5" fill-opacity="0.16"/>' +
+          '<circle class="roof-dot" cx="' + px.toFixed(1) + '" cy="' + py.toFixed(1) + '" r="6.5" fill="#1d2ff5" stroke="#ffffff" stroke-width="2"/>' +
+          '<text x="' + Math.min(W - padR - 64, px + 12).toFixed(1) + '" y="' + (py + 4).toFixed(1) + '" fill="#1d2ff5" font-family="Geist Mono, monospace" font-size="11" font-weight="700">Prefill (' + pre.achieved_tflops.toFixed(0) + ' TF)</text>' +
+          '<circle class="roof-dot" cx="' + dx.toFixed(1) + '" cy="' + dy.toFixed(1) + '" r="13" fill="#0d9488" fill-opacity="0.18"/>' +
+          '<circle class="roof-dot" cx="' + dx.toFixed(1) + '" cy="' + dy.toFixed(1) + '" r="6.5" fill="#0d9488" stroke="#ffffff" stroke-width="2"/>' +
+          '<text x="' + (dx + 12).toFixed(1) + '" y="' + (dy - 8).toFixed(1) + '" fill="#0d9488" font-family="Geist Mono, monospace" font-size="11" font-weight="700">Decode (' + dec.achieved_tflops.toFixed(0) + ' TF)</text>' +
+          // Axes
+          '<line x1="' + padL + '" y1="' + (padT + ch) + '" x2="' + (W - padR) + '" y2="' + (padT + ch) + '" stroke="#cbd5e1"/>' +
+          '<line x1="' + padL + '" y1="' + padT + '" x2="' + padL + '" y2="' + (padT + ch) + '" stroke="#cbd5e1"/>' +
+          '<text x="' + (padL + cw / 2).toFixed(1) + '" y="' + (H - 8) + '" text-anchor="middle" fill="#4b5568" font-family="Geist, sans-serif" font-size="12" font-weight="600">Arithmetic Intensity (FLOPs / Byte, log scale)</text>' +
+          '<text transform="rotate(-90 18 ' + (padT + ch / 2).toFixed(1) + ')" x="18" y="' + (padT + ch / 2).toFixed(1) + '" text-anchor="middle" fill="#4b5568" font-family="Geist, sans-serif" font-size="12" font-weight="600">Attainable TFLOP/s (BF16, log)</text>';
+      }
+
+      // Render p99 Straggler Flamegraph
+      function renderStragglers(list) {
+        const container = $('stragglerList');
+        if (!list.length) { container.innerHTML = '<div style="color:var(--ink-3);">No stragglers recorded.</div>'; return; }
+        state.selectedStragglerIdx = Math.min(state.selectedStragglerIdx, list.length - 1);
+        const top = list.slice(0, 6);
+
+        container.innerHTML = top.map((s, idx) => {
+          const gapCap = Math.min(s.pre_gap_ms, 5000);
+          const total = Math.max(1, gapCap + s.queue_ms + s.prefill_ms + s.decode_ms);
+          const pGap = (gapCap / total) * 100;
+          const pQ = (s.queue_ms / total) * 100;
+          const pPre = (s.prefill_ms / total) * 100;
+          const pDec = (s.decode_ms / total) * 100;
+          const shortSid = s.session_id.replace(/^swebench__/, '').replace(/__minimax$/, '');
+          return (
+            '<div class="straggler-item ' + (idx === state.selectedStragglerIdx ? 'active' : '') + '" data-st-idx="' + idx + '">' +
+              '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">' +
+                '<span class="mono" style="font-size:12.5px;font-weight:600;color:var(--ink);">#' + (idx + 1) + ' ' + escapeHtml(shortSid) + ' · T' + s.turn_idx + '</span>' +
+                '<div style="display:flex;gap:6px;align-items:center;">' +
+                  (s.evicted_prior ? '<span class="badge-rose mono">LRU Evicted</span>' : '<span class="badge-cobalt mono">' + s.kv_hit_pct + '% hit</span>') +
+                  '<span class="mono" style="font-weight:700;font-size:12.5px;">TTFT ' + fmtMs(s.ttft_ms) + '</span>' +
+                '</div>' +
+              '</div>' +
+              '<div class="flame-bar">' +
+                '<div class="flame-seg seg-pregap" style="width:' + pGap.toFixed(1) + '%;"></div>' +
+                '<div class="flame-seg seg-queue" style="width:' + pQ.toFixed(1) + '%;"></div>' +
+                '<div class="flame-seg seg-prefill" style="width:' + pPre.toFixed(1) + '%;"></div>' +
+                '<div class="flame-seg seg-decode" style="width:' + pDec.toFixed(1) + '%;"></div>' +
+              '</div>' +
+            '</div>'
+          );
+        }).join('');
+
+        container.querySelectorAll('[data-st-idx]').forEach((el) => {
+          el.addEventListener('click', () => {
+            state.selectedStragglerIdx = parseInt(el.dataset.stIdx, 10);
+            renderStragglers(list);
+          });
+        });
+
+        const cur = top[state.selectedStragglerIdx];
+        $('stDetailSession').textContent = cur.session_id + ' (Turn ' + cur.turn_idx + ' · GPU-' + cur.replica_id + ')';
+        $('stDetailBadge').textContent = 'TTFT ' + fmtMs(cur.ttft_ms);
+        const stages = [
+          { name: 'Inter-turn Tool pre_gap', ms: cur.pre_gap_ms, cls: 'seg-pregap', note: 'Agent tool execution pause before turn arrival' },
+          { name: 'Scheduler Queue Wait', ms: cur.queue_ms, cls: 'seg-queue', note: 'Replica prefill stream queueing delay' },
+          { name: 'Prefill Recompute', ms: cur.prefill_ms, cls: 'seg-prefill', note: cur.uncached_tokens.toLocaleString() + ' uncached tok recomputed (' + cur.kv_hit_pct + '% hit)' },
+          { name: 'Autoregressive Decode', ms: cur.decode_ms, cls: 'seg-decode', note: cur.output_tokens + ' output tokens generated' },
+        ];
+        const maxStage = Math.max(100, ...stages.map((x) => Math.min(x.ms, 15000)));
+        $('stWaterfallBars').innerHTML = stages.map((st) => {
+          const pct = Math.max(3, (Math.min(st.ms, 15000) / maxStage) * 100);
+          return (
+            '<div>' +
+              '<div style="display:flex;justify-content:space-between;font-size:12.5px;margin-bottom:4px;">' +
+                '<strong>' + st.name + '</strong>' +
+                '<span class="mono" style="font-weight:600;">' + fmtMs(st.ms) + '</span>' +
+              '</div>' +
+              '<div class="bar-track" style="height:10px;margin:0 0 4px;">' +
+                '<div class="bar-fill ' + st.cls + '" style="width:' + pct.toFixed(1) + '%;"></div>' +
+              '</div>' +
+              '<div style="font-size:11.5px;color:var(--ink-3);">' + escapeHtml(st.note) + '</div>' +
+            '</div>'
+          );
+        }).join('');
+
+        $('stDetailGrid').innerHTML =
+          '<div class="pm-box"><span class="pm-lbl">PROMPT TOKENS</span><span class="pm-v mono">' + cur.prompt_tokens.toLocaleString() + '</span></div>' +
+          '<div class="pm-box"><span class="pm-lbl">KV HIT TOKENS</span><span class="pm-v mono">' + cur.hit_tokens.toLocaleString() + '</span></div>' +
+          '<div class="pm-box"><span class="pm-lbl">EVICTION FLAG</span><span class="pm-v mono">' + (cur.evicted_prior ? 'Evicted' : 'Warm') + '</span></div>';
+      }
+
+      // API Calls
+      let schedTimer = null;
+      async function fetchScheduler() {
+        try {
+          $('valSimMs').textContent = 'simulating...';
+          const resp = await fetch('/api/simulate/scheduler', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              num_replicas: state.replicas,
+              kv_cache_gb: state.kvGb,
+              policy: state.policy,
+              context_scale: state.ctxScale,
+              accelerator: state.acc,
+              compare_all: true,
+            }),
+          });
+          if (!resp.ok) throw new Error('HTTP ' + resp.status);
+          const data = await resp.json();
+          renderScheduler(data);
+        } catch (err) {
+          $('valSimMs').textContent = 'offline';
+        }
+      }
+
+      let roofTimer = null;
+      async function fetchRoofline() {
+        try {
+          const resp = await fetch('/api/analyze/roofline', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              accelerator: state.acc,
+              batch_size: state.batch,
+              seq_len: state.seqLen,
+              kv_hit_rate: state.kvHitPct / 100.0,
+            }),
+          });
+          if (!resp.ok) throw new Error('HTTP ' + resp.status);
+          const data = await resp.json();
+          renderRoofline(data);
+        } catch (err) {
+          $('roofBottleneckNote').textContent = 'Roofline API unreachable.';
+        }
+      }
+
+      async function runDiagnosis() {
+        const btn = $('btnDiagnose');
+        btn.disabled = true;
+        $('diagSourceBadge').textContent = 'Analyzing...';
+        try {
+          const resp = await fetch('/api/diagnose/live', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              scheduler: state.lastScheduler || undefined,
+              roofline: state.lastRoofline || undefined,
+              num_replicas: state.replicas,
+              kv_cache_gb: state.kvGb,
+              policy: state.policy,
+              context_scale: state.ctxScale,
+              accelerator: state.acc,
+              batch_size: state.batch,
+              seq_len: state.seqLen,
+              question: $('diagQuestion').value,
+            }),
+          });
+          const data = await resp.json();
+          $('diagOutput').style.display = 'block';
+          const isBedrock = data.source === 'amazon_bedrock_live';
+          $('diagSourceBadge').textContent = isBedrock
+            ? 'Amazon Bedrock Nova Lite · ' + (data.latency_ms || 0) + ' ms'
+            : 'Deterministic Profiler · ' + (data.latency_ms || 0) + ' ms';
+          $('diagSourceBadge').className = 'mono ' + (isBedrock ? 'badge-good' : 'badge-cobalt');
+          $('diagSummary').textContent = data.summary || '';
+          const sevClass = { critical: 'badge-rose', high: 'badge-amber', medium: 'badge-cobalt', optimal: 'badge-good' };
+          $('diagFindings').innerHTML = (data.findings || []).map((f) =>
+            '<div class="finding-card">' +
+              '<div><span class="mono ' + (sevClass[f.severity] || 'badge-cobalt') + '">' + escapeHtml((f.severity || 'info').toUpperCase()) + '</span></div>' +
+              '<div class="finding-title">' + escapeHtml(f.title || '') + '</div>' +
+              '<div class="finding-text">' + escapeHtml(f.evidence || '') + '</div>' +
+              '<div class="finding-action">Action: ' + escapeHtml(f.action || '') + '</div>' +
+            '</div>'
+          ).join('');
+        } catch (err) {
+          $('diagSourceBadge').textContent = 'Error';
+        } finally {
+          btn.disabled = false;
+        }
+      }
+
+      // Wire Controls
+      function scheduleSim() {
+        writeHashState();
+        clearTimeout(schedTimer);
+        schedTimer = setTimeout(fetchScheduler, 75);
+      }
+      function scheduleRoof() {
+        writeHashState();
+        clearTimeout(roofTimer);
+        roofTimer = setTimeout(fetchRoofline, 55);
+      }
+
+      $('slReplicas').addEventListener('input', (e) => {
+        state.replicas = parseInt(e.target.value, 10);
+        syncControlsUI();
+        scheduleSim();
+      });
+      $('slKvGb').addEventListener('input', (e) => {
+        state.kvGb = parseInt(e.target.value, 10);
+        syncControlsUI();
+        scheduleSim();
+      });
+      $('slCtxScale').addEventListener('input', (e) => {
+        state.ctxScale = parseFloat(e.target.value);
+        syncControlsUI();
+        scheduleSim();
+      });
+      $('selSchedAcc').addEventListener('change', (e) => {
+        state.acc = e.target.value;
+        syncControlsUI();
+        scheduleSim();
+        scheduleRoof();
+      });
+      document.querySelectorAll('#policySeg button').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          state.policy = btn.dataset.policy;
+          syncControlsUI();
+          scheduleSim();
+        });
+      });
+      document.querySelectorAll('#accSeg button').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          state.acc = btn.dataset.acc;
+          syncControlsUI();
+          scheduleRoof();
+          scheduleSim();
+        });
+      });
+      $('slBatch').addEventListener('input', (e) => {
+        state.batch = parseInt(e.target.value, 10);
+        syncControlsUI();
+        scheduleRoof();
+      });
+      $('slSeqLen').addEventListener('input', (e) => {
+        state.seqLen = parseInt(e.target.value, 10);
+        syncControlsUI();
+        scheduleRoof();
+      });
+      $('slKvHit').addEventListener('input', (e) => {
+        state.kvHitPct = parseInt(e.target.value, 10);
+        syncControlsUI();
+        scheduleRoof();
+      });
+      $('btnSyncHit').addEventListener('click', () => {
+        if (state.lastScheduler) {
+          state.kvHitPct = Math.min(98, Math.round(state.lastScheduler.selected.metrics.prefix_hit_rate_pct));
+          syncControlsUI();
+          scheduleRoof();
+        }
+      });
+      document.querySelectorAll('#presetRow .chip').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const p = PRESETS[btn.dataset.preset];
+          if (!p) return;
+          state.preset = btn.dataset.preset;
+          state.replicas = p.replicas;
+          state.kvGb = p.kvGb;
+          state.policy = p.policy;
+          state.ctxScale = p.ctxScale;
+          state.acc = p.acc;
+          state.batch = p.batch;
+          state.seqLen = p.seqLen;
+          syncControlsUI();
+          writeHashState();
+          fetchScheduler();
+          fetchRoofline();
+        });
+      });
+      $('btnDiagnose').addEventListener('click', runDiagnosis);
+
+      // Morphing Navbar + Scroll Reveal Observer
+      window.addEventListener('scroll', () => {
+        $('navWrap').classList.toggle('scrolled', window.scrollY > 32);
+      }, { passive: true });
+
+      const observer = new IntersectionObserver(
+        (entries) => {
+          entries.forEach((entry) => {
+            if (entry.isIntersecting) {
+              entry.target.classList.add('visible');
+              observer.unobserve(entry.target);
+            }
+          });
+        },
+        { threshold: 0.08 }
+      );
+      document.querySelectorAll('.reveal').forEach((el) => observer.observe(el));
+
+      // Interactive Excalidraw Pan/Zoom Board
+      const stage = $('boardStage');
+      const inner = $('boardInner');
+      const view = { scale: 0.72, x: 20, y: 14, dragging: false, sx: 0, sy: 0 };
+
+      function fitBoard() {
+        const rect = stage.getBoundingClientRect();
+        const sc = Math.min((rect.width - 24) / 1640, (rect.height - 24) / 900);
+        view.scale = Math.max(0.35, Math.min(1.0, sc));
+        view.x = (rect.width - 1640 * view.scale) / 2;
+        view.y = (rect.height - 900 * view.scale) / 2;
+        applyBoard();
+      }
+      function applyBoard() {
+        inner.style.transform = 'translate(' + view.x.toFixed(1) + 'px,' + view.y.toFixed(1) + 'px) scale(' + view.scale.toFixed(3) + ')';
+        $('zoomPct').textContent = Math.round(view.scale * 100) + '%';
+      }
+      stage.addEventListener('pointerdown', (e) => {
+        if (e.target.closest('.board-toolbar')) return;
+        view.dragging = true;
+        view.sx = e.clientX - view.x;
+        view.sy = e.clientY - view.y;
+        stage.classList.add('dragging');
+        stage.setPointerCapture(e.pointerId);
+      });
+      stage.addEventListener('pointermove', (e) => {
+        if (!view.dragging) return;
+        view.x = e.clientX - view.sx;
+        view.y = e.clientY - view.sy;
+        applyBoard();
+      });
+      stage.addEventListener('pointerup', () => {
+        view.dragging = false;
+        stage.classList.remove('dragging');
+      });
+      stage.addEventListener('wheel', (e) => {
+        e.preventDefault();
+        const factor = e.deltaY < 0 ? 1.1 : 0.9;
+        view.scale = Math.max(0.3, Math.min(2.2, view.scale * factor));
+        applyBoard();
+      }, { passive: false });
+      $('btnZoomIn').addEventListener('click', () => { view.scale = Math.min(2.2, view.scale * 1.18); applyBoard(); });
+      $('btnZoomOut').addEventListener('click', () => { view.scale = Math.max(0.3, view.scale * 0.85); applyBoard(); });
+      $('btnZoomReset').addEventListener('click', fitBoard);
+
+      // Initial Boot
+      async function boot() {
+        readHashState();
+        syncControlsUI();
+        fitBoard();
+        window.addEventListener('resize', fitBoard);
+
+        try {
+          const ovResp = await fetch('/api/overview');
+          if (ovResp.ok) {
+            const ov = await ovResp.json();
+            if (ov.dataset && ov.dataset.shard_stats) {
+              $('apiStatusText').textContent = ov.dataset.shard_stats.turns.toLocaleString() + ' HF Turns Live';
+            }
+          }
+        } catch (_) {
+          $('apiStatusText').textContent = 'Local Mode';
+        }
+        await Promise.all([fetchScheduler(), fetchRoofline()]);
+      }
+
+      boot();
+    })();
+  </script>
+</body>
+</html>

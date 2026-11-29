@@ -1,0 +1,13 @@
+# Raw Hugging Face Parquet shards (>500 MB) — NEVER commit to git
+data/hf_parquet/
+*.parquet
+
+# Build & local caches
+.aws-build/
+lambda_bundle.zip
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.DS_Store
+.pytest_cache/
